@@ -2,7 +2,9 @@
 //!
 //! Wire format (verified against rm-appload src/qtfb/common.h):
 //!   ClientMessage  = 24 bytes, type:u8 @0, payload @4
-//!   ServerMessage  = 32 bytes, type:u8 @0, payload @8
+//!   ServerMessage  = 32 bytes, type:u8 @0, payload @8 on aarch64; on 32-bit
+//!   ARM (reMarkable 2) size_t is 4 bytes, so the payload sits @4 and the
+//!   message is 24 bytes. Offsets below are picked per architecture.
 
 use std::io;
 use std::os::fd::RawFd;
@@ -20,7 +22,22 @@ pub const UPDATE_ALL: i32 = 0;
 pub const UPDATE_PARTIAL: i32 = 1;
 
 /// FBFMT_RMPP_RGB565: native 1620x2160, 2 bytes/pixel, stride = 3240.
-pub const FBFMT_RMPP_RGB565: u8 = 3;
+#[cfg(not(target_arch = "arm"))]
+pub const FBFMT_NATIVE: u8 = 3;
+/// FBFMT_RM2FB: native 1404x1872, RGB565, 2 bytes/pixel, stride = 2808.
+#[cfg(target_arch = "arm")]
+pub const FBFMT_NATIVE: u8 = 0;
+
+/// Where ServerMessage's payload union starts (it is aligned like size_t).
+#[cfg(not(target_arch = "arm"))]
+const SERVER_PAYLOAD: usize = 8;
+#[cfg(target_arch = "arm")]
+const SERVER_PAYLOAD: usize = 4;
+/// sizeof(size_t) on the server, for the shm size in the init reply.
+#[cfg(not(target_arch = "arm"))]
+const SERVER_SIZE_T: usize = 8;
+#[cfg(target_arch = "arm")]
+const SERVER_SIZE_T: usize = 4;
 
 #[allow(dead_code)]
 pub const REFRESH_MODE_UFAST: i32 = 0;
@@ -102,7 +119,8 @@ impl QtfbClient {
         msg[8] = format;
         send_all(fd, &msg)?;
 
-        // Init reply: shmKey i32 @8, shmSize u64 @16. Server closing without
+        // Init reply: shmKey i32, then shmSize size_t (aligned to itself).
+        // aarch64: @8 and @16; arm32: @4 and @8. Server closing without
         // replying (recv == 0) means init was rejected.
         let mut reply = [0u8; 32];
         let n = unsafe { libc::recv(fd, reply.as_mut_ptr() as *mut libc::c_void, 32, 0) };
@@ -113,8 +131,14 @@ impl QtfbClient {
                 "qtfb server rejected init (no reply)",
             ));
         }
-        let shm_key = i32::from_le_bytes(reply[8..12].try_into().unwrap());
-        let shm_size = u64::from_le_bytes(reply[16..24].try_into().unwrap()) as usize;
+        let p = SERVER_PAYLOAD;
+        let shm_key = i32::from_le_bytes(reply[p..p + 4].try_into().unwrap());
+        let size_at = p + SERVER_SIZE_T;
+        let shm_size = if SERVER_SIZE_T == 8 {
+            u64::from_le_bytes(reply[size_at..size_at + 8].try_into().unwrap()) as usize
+        } else {
+            u32::from_le_bytes(reply[size_at..size_at + 4].try_into().unwrap()) as usize
+        };
 
         let shm_path = format!("/dev/shm/qtfb_{}\0", shm_key);
         let shm_fd = unsafe { libc::open(shm_path.as_ptr() as *const libc::c_char, libc::O_RDWR) };
@@ -238,13 +262,15 @@ impl QtfbClient {
                 }
                 return Err(e);
             }
-            if buf[0] == MESSAGE_USERINPUT && n >= 28 {
+            let p = SERVER_PAYLOAD;
+            if buf[0] == MESSAGE_USERINPUT && n as usize >= p + 20 {
+                let field = |i: usize| i32::from_le_bytes(buf[p + 4 * i..p + 4 * i + 4].try_into().unwrap());
                 out.push(InputEvent {
-                    input_type: i32::from_le_bytes(buf[8..12].try_into().unwrap()),
-                    dev_id: i32::from_le_bytes(buf[12..16].try_into().unwrap()),
-                    x: i32::from_le_bytes(buf[16..20].try_into().unwrap()),
-                    y: i32::from_le_bytes(buf[20..24].try_into().unwrap()),
-                    d: i32::from_le_bytes(buf[24..28].try_into().unwrap()),
+                    input_type: field(0),
+                    dev_id: field(1),
+                    x: field(2),
+                    y: field(3),
+                    d: field(4),
                 });
             }
         }

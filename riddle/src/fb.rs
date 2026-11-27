@@ -1,6 +1,14 @@
 //! Geometry helpers. Drawing lives in surface.rs.
 
+// The panel riddle draws on. The target architecture picks the device:
+// 32-bit ARM is the reMarkable 2, 64-bit ARM the Paper Pro.
+#[cfg(target_arch = "arm")]
+pub const SCREEN_W: usize = 1404;
+#[cfg(target_arch = "arm")]
+pub const SCREEN_H: usize = 1872;
+#[cfg(not(target_arch = "arm"))]
 pub const SCREEN_W: usize = 1620;
+#[cfg(not(target_arch = "arm"))]
 pub const SCREEN_H: usize = 2160;
 
 /// Grow-only pixel bounding box, used to build update/dissolve regions.

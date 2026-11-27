@@ -4,3 +4,4 @@
 
 # Never commit a real API key.
 /oracle.env
+/dist-rm2/

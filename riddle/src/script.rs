@@ -1,4 +1,4 @@
-//! Tom Riddle's hand: rasterize reply text in Dancing Script, thin it to
+//! Tom Riddle's hand: rasterize reply text in Marck Script (Cyrillic and Latin), thin it to
 //! single-pixel pen paths (Zhang-Suen), trace them into ordered strokes, and
 //! yield them for stroke-by-stroke animation.
 
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn pipeline_produces_strokes() {
-        let font = FontRef::try_from_slice(include_bytes!("../fonts/DancingScript.ttf")).unwrap();
+        let font = FontRef::try_from_slice(include_bytes!("../fonts/MarckScript-Regular.ttf")).unwrap();
         let mut line = rasterize_line(&font, "Yes, Harry?", 96.0);
         assert!(line.width > 100 && line.height > 50);
         let inked_before: usize = line.mask.iter().filter(|&&v| v).count();
@@ -237,5 +237,17 @@ mod tests {
         // Wrap sanity.
         let lines = wrap(&font, "Do you know anything about the Chamber of Secrets?", 96.0, 1380.0);
         assert!(lines.len() >= 2);
+    }
+
+    #[test]
+    fn every_ukrainian_letter_has_ink() {
+        let font = FontRef::try_from_slice(include_bytes!("../fonts/MarckScript-Regular.ttf")).unwrap();
+        for c in "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯабвгґдеєжзиіїйклмнопрстуфхцчшщьюя".chars() {
+            let line = rasterize_line(&font, &c.to_string(), 96.0);
+            assert!(line.mask.iter().any(|&v| v), "no ink for {c}");
+        }
+        let mut line = rasterize_line(&font, "Розкажи мені про себе, мій друже.", 96.0);
+        thin(&mut line);
+        assert!(trace(&line).iter().map(|s| s.len()).sum::<usize>() > 300);
     }
 }

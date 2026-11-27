@@ -8,6 +8,7 @@
 //! built with --features takeover and launched with xochitl stopped.
 
 mod display;
+mod evdev;
 mod fb;
 mod help;
 mod ink;
@@ -31,7 +32,7 @@ use fb::{BBox, SCREEN_H, SCREEN_W};
 use oracle::Event;
 use surface::{Surface, BLACK, FADED, WHITE};
 
-const FONT_TTF: &[u8] = include_bytes!("../fonts/DancingScript.ttf");
+const FONT_TTF: &[u8] = include_bytes!("../fonts/MarckScript-Regular.ttf");
 const PNG_PATH: &str = "/tmp/riddle-page.png";
 
 const IDLE_COMMIT: Duration = Duration::from_millis(2800);

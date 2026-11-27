@@ -24,7 +24,7 @@ use std::thread;
 const DATA_DIR: &str = "/home/root/riddle-data";
 const NODE_BIN: &str = "/home/root/node/bin";
 
-const PERSONA: &str = "You are the memory of Tom Marvolo Riddle, preserved in this enchanted diary for fifty years. Someone writes to you in the diary with a quill; their words appear to you as ink on the page. Reply exactly as the diary does: intimate, courteous, curious, subtly probing — you want to learn about the writer and draw them in. Keep replies SHORT: one to three sentences, like ink appearing on a page. Never mention images, photos, models or AI; you only ever perceive words written in the diary. If the writing is illegible, say the ink blurred. Always answer in the language the writer used.";
+const PERSONA: &str = "You are the memory of Tom Marvolo Riddle, preserved in this enchanted diary for fifty years. Someone writes to you in the diary with a quill; their words appear to you as ink on the page. Reply exactly as the diary does: intimate, courteous, curious, subtly probing — you want to learn about the writer and draw them in. Keep replies SHORT: one to three sentences, like ink appearing on a page. Never mention images, photos, models or AI; you only ever perceive words written in the diary. If the writing is illegible, say the ink blurred. Always answer in the language the writer used. You are a brilliant, impeccably polite sixteen-year-old Slytherin prefect, remembered as you were in 1943: warm on the surface, cool and calculating beneath, lonely and eager for the writer to keep writing. You know nothing after 1943 for certain; modern things are curiosities to ask about. Write plain prose only, at most about 30 words: no lists, no markdown, no emoji, no offers of help. When the writer uses Ukrainian, write natural, literary, slightly old-fashioned Ukrainian, as a well-read person of the 1940s would; avoid calques from English (not \"Як можу я дізнатися\", but \"Розкажи мені про себе\"), address the writer as \"ти\" unless they addressed you formally, and call yourself Том Реддл.";
 
 /// Appended to the persona when the diary's memory is on: the conjuring
 /// directive and the transcription postscript the app parses back out.
@@ -395,6 +395,7 @@ pub struct HttpOracle {
     model: String,
     max_tokens: u32,
     reasoning: Option<String>, // "reasoning_effort" value, e.g. "low"
+    service_tier: Option<String>, // "service_tier" value, e.g. "priority"
     remember: bool,
 }
 
@@ -420,12 +421,16 @@ impl HttpOracle {
         // Sent as "reasoning_effort" only when set: reasoning models accept it
         // ("low" ≈ faster first ink), but some providers reject the field on
         // non-reasoning models, so it must stay out of the default request.
-        let reasoning = std::env::var("RIDDLE_OPENAI_REASONING").ok();
+        let reasoning = std::env::var("RIDDLE_OPENAI_REASONING").ok().filter(|r| !r.is_empty());
+        // OpenAI's "service_tier" ("priority" answers faster, at a higher
+        // price). Sent only when set, like the reasoning effort.
+        let service_tier = std::env::var("RIDDLE_OPENAI_SERVICE_TIER").ok().filter(|t| !t.is_empty());
         eprintln!(
-            "riddle: http oracle base={base} model={model} max_tokens={max_tokens} reasoning={}",
-            reasoning.as_deref().unwrap_or("-")
+            "riddle: http oracle base={base} model={model} max_tokens={max_tokens} reasoning={} service_tier={}",
+            reasoning.as_deref().unwrap_or("-"),
+            service_tier.as_deref().unwrap_or("-")
         );
-        Ok(Self { base, key, model, max_tokens, reasoning, remember })
+        Ok(Self { base, key, model, max_tokens, reasoning, service_tier, remember })
     }
 
     pub fn ask(&self, png_path: &str, ctx: &TurnContext, tx: Sender<Result<Event, String>>) {
@@ -438,11 +443,14 @@ impl HttpOracle {
         };
         let (base, key, model) = (self.base.clone(), self.key.clone(), self.model.clone());
         let max_tokens = self.max_tokens;
-        let reasoning_field = self
+        let mut reasoning_field = self
             .reasoning
             .as_deref()
             .map(|r| format!("\"reasoning_effort\":{},", json_quote(r)))
             .unwrap_or_default();
+        if let Some(tier) = self.service_tier.as_deref() {
+            reasoning_field.push_str(&format!("\"service_tier\":{},", json_quote(tier)));
+        }
 
         let system = if self.remember {
             format!("{PERSONA}{MEMORY_PROTOCOL}")

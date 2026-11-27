@@ -294,7 +294,7 @@ mod tests {
         let mut buf = vec![0xFFu8; w * h * 4];
         let ptr = buf.as_mut_ptr();
         let mut surf = Surface::new(ptr, buf.len(), w, h, w * 4, crate::surface::PixFmt::Rgb32);
-        let font = FontRef::try_from_slice(include_bytes!("../fonts/DancingScript.ttf")).unwrap();
+        let font = FontRef::try_from_slice(include_bytes!("../fonts/MarckScript-Regular.ttf")).unwrap();
 
         // Scribble something under the panel area so restore is observable.
         surf.fill_rect(700, 1000, 200, 200, BLACK);
@@ -340,7 +340,7 @@ mod tests {
         let mut buf = vec![0xFFu8; w * h * 4];
         let ptr = buf.as_mut_ptr();
         let mut surf = Surface::new(ptr, buf.len(), w, h, w * 4, crate::surface::PixFmt::Rgb32);
-        let font = FontRef::try_from_slice(include_bytes!("../fonts/DancingScript.ttf")).unwrap();
+        let font = FontRef::try_from_slice(include_bytes!("../fonts/MarckScript-Regular.ttf")).unwrap();
 
         surf.fill_rect(300, 300, 400, 400, BLACK);
         let before = surf.copy_rect(0, 0, w, h);
