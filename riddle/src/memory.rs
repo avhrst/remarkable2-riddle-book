@@ -109,6 +109,23 @@ impl MemoryStore {
         self.prune();
     }
 
+    /// Forget every remembered page: strokes, transcripts and replies.
+    /// Returns how many pages were forgotten.
+    pub fn clear(&mut self) -> usize {
+        let n = self.entries.len();
+        if let Ok(dir) = std::fs::read_dir(&self.dir) {
+            for f in dir.flatten() {
+                let path = f.path();
+                if path.extension().is_some_and(|e| e == "strokes") {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(self.index_path());
+        self.entries.clear();
+        n
+    }
+
     /// Forget the oldest pages beyond MAX_MEMORIES.
     fn prune(&mut self) {
         if self.entries.len() <= MAX_MEMORIES {
@@ -343,6 +360,23 @@ mod tests {
         assert_eq!(s.entries[0].id, 6);
         assert!(!s.strokes_path(1).exists());
         assert!(s.strokes_path(6).exists());
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn clear_forgets_every_page() {
+        let mut s = tmp_store("clear");
+        for i in 1..=3u64 {
+            s.append(i, "t", "r", &vec![vec![(1, 1, 1)]]);
+        }
+        assert_eq!(s.clear(), 3);
+        assert!(s.entries.is_empty());
+        assert!(!s.strokes_path(2).exists());
+        assert!(!s.index_path().exists());
+        assert!(s.recent_dialogue(6).is_empty());
+        let mut reopened = MemoryStore { dir: s.dir.clone(), entries: Vec::new() };
+        reopened.load();
+        assert!(reopened.entries.is_empty());
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 

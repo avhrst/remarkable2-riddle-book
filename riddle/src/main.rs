@@ -51,7 +51,12 @@ usage:
   riddle --oracle-test [PNG]  run one oracle turn against PNG (default
                               /tmp/riddle-page.png) and print the streamed
                               reply; verifies key + endpoint + model
+  riddle --forget             forget every remembered page (the history
+                              Tom carries into his replies)
   riddle --version            print the version
+
+In the diary itself, write \"Forget everything\" (or \"Забудь усе\") to
+make Tom forget every page.
 
 configuration lives in oracle.env next to the binary — see
 oracle.env.example for every RIDDLE_* variable.
@@ -105,6 +110,13 @@ fn main() {
             let png = args.get(2).map(String::as_str).unwrap_or(PNG_PATH);
             std::process::exit(oracle_test(png));
         }
+        Some("--forget") => {
+            match memory::MemoryStore::open() {
+                Some(mut store) => println!("riddle: forgot {} remembered pages", store.clear()),
+                None => println!("riddle: memory is off; nothing to forget"),
+            }
+            return;
+        }
         Some("--version" | "-V") => {
             println!("riddle {}", env!("CARGO_PKG_VERSION"));
             return;
@@ -156,6 +168,7 @@ fn oracle_test(png: &str) -> i32 {
                 got.push_str("(show)");
             }
             Ok(Ok(Event::Transcript(t))) => eprintln!("\n[transcript] {t}"),
+            Ok(Ok(Event::Forget)) => println!("\n[would forget every remembered page]"),
             Ok(Err(e)) => {
                 eprintln!("\noracle error: {e}");
                 return 1;
@@ -248,6 +261,9 @@ fn run() -> std::io::Result<()> {
     let mut turn_reply = String::new();
     let mut turn_transcript: Option<String> = None;
     let mut turn_failed = false;
+    // The writer asked Tom to forget everything: memory was wiped this turn,
+    // so the turn itself is not remembered either.
+    let mut turn_forget = false;
     // Raw stylus contact, tracked in every state (the guide dismisses on it).
     // `stylus_on` is the level; `stylus_tapped` latches any contact seen this
     // loop iteration, so a tap that starts AND ends within one drain still
@@ -450,6 +466,7 @@ fn run() -> std::io::Result<()> {
                         turn_reply.clear();
                         turn_transcript = None;
                         turn_failed = false;
+                        turn_forget = false;
                         // Ask NOW: the model streams while the diary drinks the
                         // ink, hiding most of the reply latency in the animation.
                         let (tx, rx) = mpsc::channel();
@@ -516,6 +533,11 @@ fn run() -> std::io::Result<()> {
                             turn_transcript = Some(t);
                             State::Thinking { rx, pulse, blot_on, since }
                         }
+                        Ok(Event::Forget) => {
+                            forget_everything(&mut store);
+                            turn_forget = true;
+                            State::Thinking { rx, pulse, blot_on, since }
+                        }
                         Err(e) => {
                             eprintln!("riddle: oracle failed: {e}");
                             turn_failed = true;
@@ -575,6 +597,11 @@ fn run() -> std::io::Result<()> {
                             eprintln!("riddle: conjuring directive mid-reply ignored");
                             false
                         }
+                        Ok(Ok(Event::Forget)) => {
+                            forget_everything(&mut store);
+                            turn_forget = true;
+                            false
+                        }
                         Ok(Err(e)) => {
                             eprintln!("riddle: oracle failed mid-reply: {e}");
                             turn_failed = true;
@@ -614,7 +641,7 @@ fn run() -> std::io::Result<()> {
                     }
                     if plan.stroke_i >= plan.strokes.len() && rx.is_none() {
                         // The turn is complete: the diary remembers it.
-                        if !turn_failed && !turn_reply.is_empty() {
+                        if !turn_failed && !turn_forget && !turn_reply.is_empty() {
                             if let Some(ref mut s) = store {
                                 s.append(
                                     turn_id,
@@ -902,4 +929,13 @@ fn append_reply(font: &FontRef, plan: &mut WritePlan, more: &str) {
     plan.region.add(cont.region.x1, cont.region.y1, 0);
     plan.strokes.extend(cont.strokes);
     plan.next_y = cont.next_y;
+}
+
+/// The writer asked Tom to forget: wipe every remembered page, so the next
+/// reply starts with no history.
+fn forget_everything(store: &mut Option<memory::MemoryStore>) {
+    match store {
+        Some(s) => eprintln!("riddle: forgot {} remembered pages", s.clear()),
+        None => eprintln!("riddle: asked to forget, but memory is off"),
+    }
 }

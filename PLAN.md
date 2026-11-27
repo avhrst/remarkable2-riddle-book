@@ -101,3 +101,5 @@ remarkable-riddle/
 - xovi прив'язаний до кабелю (tethered): після перезавантаження планшет стартує стандартно; повернути xovi — `ssh root@10.11.99.1 /home/root/xovi/start`. Вимкнути — `/home/root/xovi/stock`.
 - Riddle: `/home/root/xovi/exthome/appload/riddle/`, лог `/tmp/riddle.log`; ключ береться з `~/.openai.env`, налаштування в `oracle.env` (gpt-6-luna, high, priority).
 - Ghostwriter зупинено, щоб не конфліктував із Riddle.
+- Автозапуск свідомо не налаштовано (рішення користувача): після перезавантаження `ssh root@10.11.99.1 /home/root/xovi/start`, потім AppLoad → The Diary.
+- Очищення історії: написати в щоденнику «Забудь усе» / «Очисти пам'ять» (модель ставить `⟦forget⟧`, Riddle стирає всі сторінки) або `ssh root@10.11.99.1 /home/root/xovi/exthome/appload/riddle/riddle --forget`.

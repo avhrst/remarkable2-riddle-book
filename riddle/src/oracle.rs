@@ -28,7 +28,7 @@ const PERSONA: &str = "You are the memory of Tom Marvolo Riddle, preserved in th
 
 /// Appended to the persona when the diary's memory is on: the conjuring
 /// directive and the transcription postscript the app parses back out.
-const MEMORY_PROTOCOL: &str = "\n\nThe diary keeps memories. With each page you receive a numbered catalog of remembered pages, newest first. A FRESH catalog is sent every turn and the numbers are reassigned each time, so only ever use numbers from the catalog on THIS page — never a number you saw earlier.\n\nIf the writer asks to see, revisit, find, or be shown a past page — \"show me…\", \"find the page about…\", \"what did I write on…\" — your ENTIRE reply must be exactly \u{27e6}show:N\u{27e7} and nothing else (no greeting, no prose, before or after), where N is the catalog number of the best match. If they instead ask what you remember in general, reply in words with a short list of remembered moments and their dates. Otherwise reply normally; the catalog is your memory of past pages — draw on it naturally. The catalog's dates are written in English for your eyes only; when you speak of a remembered page, render its date naturally in the language the writer is using.\n\nAfter EVERY response — prose and \u{27e6}show:N\u{27e7} alike — end with a new line containing \u{2042} followed by a faithful word-for-word transcription of what the writer wrote on THIS page (their words only, one line, no commentary). If illegible, put your best attempt after \u{2042}. Earlier replies in this conversation are shown to you without their \u{2042} lines, but you must still end yours with one.";
+const MEMORY_PROTOCOL: &str = "\n\nThe diary keeps memories. With each page you receive a numbered catalog of remembered pages, newest first. A FRESH catalog is sent every turn and the numbers are reassigned each time, so only ever use numbers from the catalog on THIS page — never a number you saw earlier.\n\nIf the writer asks to see, revisit, find, or be shown a past page — \"show me…\", \"find the page about…\", \"what did I write on…\" — your ENTIRE reply must be exactly \u{27e6}show:N\u{27e7} and nothing else (no greeting, no prose, before or after), where N is the catalog number of the best match. If they instead ask what you remember in general, reply in words with a short list of remembered moments and their dates. If — and only if — the writer explicitly asks the diary to forget everything, erase its memory, or clear the history of your conversation (\"forget everything\", \"забудь усе\", \"очисти пам'ять\", \"зітри історію\"), reply with one short in-character sentence of farewell to these memories, followed by \u{27e6}forget\u{27e7}; the diary then forgets every page. Never write \u{27e6}forget\u{27e7} for anything less (forgetting one thing, a joke, a hypothetical). Otherwise reply normally; the catalog is your memory of past pages — draw on it naturally. The catalog's dates are written in English for your eyes only; when you speak of a remembered page, render its date naturally in the language the writer is using.\n\nAfter EVERY response — prose and \u{27e6}show:N\u{27e7} alike — end with a new line containing \u{2042} followed by a faithful word-for-word transcription of what the writer wrote on THIS page (their words only, one line, no commentary). If illegible, put your best attempt after \u{2042}. Earlier replies in this conversation are shown to you without their \u{2042} lines, but you must still end yours with one.";
 
 /// What a turn carries besides the page image: the diary's memory.
 #[derive(Default, Clone)]
@@ -48,6 +48,8 @@ pub enum Event {
     Ink(String),
     /// Conjure a remembered page instead of replying.
     Show(u64),
+    /// The writer asked the diary to forget everything (⟦forget⟧).
+    Forget,
     /// The transcription postscript (arrives once, at the end).
     Transcript(String),
 }
@@ -62,6 +64,7 @@ pub struct StreamParser {
     route_checked: bool,
     showed: bool,
     emitted_any: bool,
+    forgot: bool,
     catalog_ids: Vec<u64>,
 }
 
@@ -77,6 +80,7 @@ impl StreamParser {
             route_checked: false,
             showed: false,
             emitted_any: false,
+            forgot: false,
             catalog_ids,
         }
     }
@@ -109,17 +113,23 @@ impl StreamParser {
                     return out;
                 };
                 let inner = &lead[SHOW_OPEN.len_utf8()..close_rel];
-                let n: Option<usize> = inner
-                    .to_ascii_lowercase()
-                    .strip_prefix("show")
-                    .map(|r| r.trim_start_matches([':', ' ']))
-                    .and_then(|r| r.trim().parse().ok());
-                self.route_checked = true;
-                self.emitted_any = true;
-                self.delivered = effective; // consume the whole body
-                match n.and_then(|n| self.catalog_ids.get(n.wrapping_sub(1)).copied()) {
-                    Some(id) => out.push(Ok(Event::Show(id))),
-                    None => out.push(Err(format!("the diary lost that page ({inner})"))),
+                if inner.trim().eq_ignore_ascii_case("forget") {
+                    // ⟦forget⟧ is not a conjuring: the reply is prose. The
+                    // directive is stripped from the ink and honored at the end.
+                    self.route_checked = true;
+                } else {
+                    let n: Option<usize> = inner
+                        .to_ascii_lowercase()
+                        .strip_prefix("show")
+                        .map(|r| r.trim_start_matches([':', ' ']))
+                        .and_then(|r| r.trim().parse().ok());
+                    self.route_checked = true;
+                    self.emitted_any = true;
+                    self.delivered = effective; // consume the whole body
+                    match n.and_then(|n| self.catalog_ids.get(n.wrapping_sub(1)).copied()) {
+                        Some(id) => out.push(Ok(Event::Show(id))),
+                        None => out.push(Err(format!("the diary lost that page ({inner})"))),
+                    }
                 }
             } else if lead.is_empty() {
                 if !done {
@@ -154,6 +164,11 @@ impl StreamParser {
                     out.push(Ok(Event::Ink(rest)));
                 }
                 self.delivered = effective;
+            }
+            if !self.forgot && asks_to_forget(&full[..effective]) {
+                self.forgot = true;
+                self.emitted_any = true;
+                out.push(Ok(Event::Forget));
             }
             if let Some(p) = self.sentinel {
                 let t = full[p + SENTINEL.len_utf8()..].trim();
@@ -513,7 +528,10 @@ impl HttpOracle {
             };
 
             let asked = std::time::Instant::now();
-            let resp = match request("max_tokens") {
+            // OpenAI itself only takes max_completion_tokens on its newer
+            // models; ask that way first and skip a rejected round trip.
+            let first_cap = if base.contains("api.openai.com") { "max_completion_tokens" } else { "max_tokens" };
+            let resp = match request(first_cap) {
                 Err(ureq::Error::Status(400, r)) => {
                     let detail = r.into_string().unwrap_or_default();
                     if detail.contains("max_completion_tokens") {
@@ -590,6 +608,11 @@ fn clean(s: &str) -> String {
     let t = t.strip_prefix('"').unwrap_or(t);
     let t = t.strip_suffix('"').unwrap_or(t);
     t.to_string()
+}
+
+/// Whether the reply body carries the ⟦forget⟧ directive.
+fn asks_to_forget(body: &str) -> bool {
+    body.to_lowercase().contains("\u{27e6}forget\u{27e7}")
 }
 
 /// Remove any ⟦…⟧ directive spans from inked prose, so a misbehaving model
@@ -800,6 +823,36 @@ mod tests {
 
     fn drain(events: Vec<Result<Event, String>>) -> Vec<Event> {
         events.into_iter().map(|e| e.unwrap()).collect()
+    }
+
+    #[test]
+    fn parser_forget_after_prose_inks_the_prose_then_forgets() {
+        let mut p = StreamParser::new(vec![7]);
+        let full = "Як забажаєш: ці сторінки знову чисті. \u{27e6}forget\u{27e7}\n\u{2042} Забудь усе";
+        let ev = drain(p.advance(full, true));
+        assert_eq!(
+            ev,
+            vec![
+                Event::Ink("Як забажаєш: ці сторінки знову чисті.".into()),
+                Event::Forget,
+                Event::Transcript("Забудь усе".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn parser_leading_forget_is_not_a_conjuring() {
+        let mut p = StreamParser::new(vec![7]);
+        assert!(p.advance("\u{27e6}forg", false).is_empty());
+        let ev = drain(p.advance("\u{27e6}Forget\u{27e7} Gone, all of it.", true));
+        assert_eq!(ev, vec![Event::Ink("Gone, all of it.".into()), Event::Forget]);
+    }
+
+    #[test]
+    fn parser_without_forget_never_forgets() {
+        let mut p = StreamParser::new(vec![]);
+        let ev = drain(p.advance("I shall never forget you. \u{2042} forget me not", true));
+        assert!(!ev.contains(&Event::Forget), "{ev:?}");
     }
 
     #[test]
