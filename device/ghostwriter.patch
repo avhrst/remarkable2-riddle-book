@@ -1,0 +1,149 @@
+diff --git i/src/llm_engine/openai.rs w/src/llm_engine/openai.rs
+index 0bcd15a..8460845 100644
+--- i/src/llm_engine/openai.rs
++++ w/src/llm_engine/openai.rs
+@@ -10,6 +10,10 @@ pub struct OpenAI {
+     model: String,
+     base_url: String,
+     api_key: String,
++    /// OpenAI's `reasoning_effort` (e.g. "low", "high", "xhigh"), from OPENAI_REASONING_EFFORT.
++    reasoning_effort: Option<String>,
++    /// OpenAI's `service_tier` (e.g. "priority" for faster processing), from OPENAI_SERVICE_TIER.
++    service_tier: Option<String>,
+     tools: Vec<Tool>,
+     content: Vec<json>,
+ }
+@@ -39,6 +43,50 @@ impl OpenAI {
+         })
+     }
+ 
++    /// The same request for the Responses API, which (unlike chat completions) lets
++    /// newer models think before calling a function tool.
++    fn responses_request_body(&self, effort: &str) -> json {
++        let content: Vec<json> = self
++            .content
++            .iter()
++            .map(|part| match part["type"].as_str() {
++                Some("image_url") => json!({"type": "input_image", "image_url": part["image_url"]["url"]}),
++                _ => json!({"type": "input_text", "text": part["text"]}),
++            })
++            .collect();
++        let tools: Vec<json> = self
++            .tools
++            .iter()
++            .map(|tool| {
++                json!({
++                    "type": "function",
++                    "name": tool.definition["name"],
++                    "description": tool.definition["description"],
++                    "parameters": tool.definition["parameters"],
++                })
++            })
++            .collect();
++        json!({
++            "model": self.model,
++            "input": [{"role": "user", "content": content}],
++            "tools": tools,
++            "tool_choice": "required",
++            "parallel_tool_calls": false,
++            "reasoning": {"effort": effort}
++        })
++    }
++
++    /// The name and arguments of the first function call in a Responses API response.
++    fn first_responses_tool_call(response: &json) -> Result<Option<(String, json)>> {
++        let Some(call) = response["output"].as_array().and_then(|items| items.iter().find(|item| item["type"] == "function_call")) else {
++            return Ok(None);
++        };
++        let name = call["name"].as_str().context("Function call has no name")?;
++        let arguments = call["arguments"].as_str().context("Function call has no arguments")?;
++        let arguments = serde_json::from_str(arguments).context("Function call arguments are not valid JSON")?;
++        Ok(Some((name.to_string(), arguments)))
++    }
++
+     /// The name and arguments of the first tool call in a response, if there is one.
+     fn first_tool_call(response: &json) -> Result<Option<(String, json)>> {
+         let function = &response["choices"][0]["message"]["tool_calls"][0]["function"];
+@@ -57,6 +105,8 @@ impl LLMEngine for OpenAI {
+             model: options.get("model").context("No model given")?.to_string(),
+             base_url: option_or_env_fallback(options, "base_url", "OPENAI_BASE_URL", "https://api.openai.com"),
+             api_key: option_or_env(options, "api_key", "OPENAI_API_KEY")?,
++            reasoning_effort: std::env::var("OPENAI_REASONING_EFFORT").ok().filter(|e| !e.is_empty()),
++            service_tier: std::env::var("OPENAI_SERVICE_TIER").ok().filter(|t| !t.is_empty()),
+             tools: Vec::new(),
+             content: Vec::new(),
+         })
+@@ -93,20 +143,31 @@ impl LLMEngine for OpenAI {
+ 
+     fn execute<'a>(&'a mut self, cancellation: &'a GhostwriterCancellation, mut status_callback: Option<StatusCallback>) -> ExecuteFuture<'a> {
+         Box::pin(async move {
+-            let body = self.request_body();
+-            debug!("Request: {}", body);
++            let (mut body, endpoint) = match &self.reasoning_effort {
++                Some(effort) => (self.responses_request_body(effort), "responses"),
++                None => (self.request_body(), "chat/completions"),
++            };
++            if let Some(tier) = &self.service_tier {
++                body["service_tier"] = json!(tier);
++            }
++            debug!("Request to /v1/{}: {}", endpoint, body);
+ 
+             notify(&mut status_callback, ModelExecutionStatus::LlmProcessing);
+ 
+             let request = reqwest::Client::new()
+-                .post(format!("{}/v1/chat/completions", self.base_url))
++                .post(format!("{}/v1/{}", self.base_url, endpoint))
+                 .header("Authorization", format!("Bearer {}", self.api_key));
+             let response = post_json(request, &body, cancellation).await?;
+             debug!("Response: {}", response);
+ 
+             notify(&mut status_callback, ModelExecutionStatus::ProcessingResponse);
+ 
+-            match Self::first_tool_call(&response)? {
++            let tool_call = if self.reasoning_effort.is_some() {
++                Self::first_responses_tool_call(&response)?
++            } else {
++                Self::first_tool_call(&response)?
++            };
++            match tool_call {
+                 Some((function_name, arguments)) => call_tool(&mut self.tools, &function_name, arguments, &mut status_callback),
+                 None => Err(no_tool_calls(&mut status_callback)),
+             }
+@@ -137,6 +198,19 @@ mod tests {
+         assert!(OpenAI::first_tool_call(&response).unwrap().is_none());
+     }
+ 
++    #[test]
++    fn first_responses_tool_call_skips_reasoning_items() {
++        let response = json!({"output": [
++            {"type": "reasoning", "summary": []},
++            {"type": "function_call", "name": "draw_svg", "arguments": "{\"svg\": \"<svg/>\"}"}
++        ]});
++
++        let (name, arguments) = OpenAI::first_responses_tool_call(&response).unwrap().unwrap();
++
++        assert_eq!(name, "draw_svg");
++        assert_eq!(arguments, json!({"svg": "<svg/>"}));
++    }
++
+     #[test]
+     fn first_tool_call_rejects_malformed_arguments() {
+         let response = json!({"choices": [{"message": {"tool_calls": [
+diff --git i/src/main.rs w/src/main.rs
+index f23b188..dbfec62 100644
+--- i/src/main.rs
++++ w/src/main.rs
+@@ -829,6 +829,13 @@ async fn run_ghostwriter_loop(
+                 while trigger_rx.try_recv().is_ok() {
+                     info!("Ignoring trigger received during processing");
+                 }
++                // Touches buffered by the touchscreen while we were busy are read only
++                // once the trigger task restarts, a few ms from now. Give it a moment,
++                // then drop those too, so one tap never answers twice.
++                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
++                while trigger_rx.try_recv().is_ok() {
++                    info!("Ignoring stale trigger buffered during processing");
++                }
+             }
+ 
+             // Wait for config changes via watch channel (priority 2)
