@@ -719,7 +719,8 @@ fn run() -> std::io::Result<()> {
                 if stylus_tapped {
                     // The writer interrupts: today's page returns at once.
                     surf.paste_rect(0, 0, SCREEN_W, SCREEN_H, &saved);
-                    disp.full_refresh(surf.w, surf.h);
+                    // Whole-page update without the flash (and qtfb's ~1s stall).
+                    disp.update_all(surf.w, surf.h);
                     State::MemoryShown { saved: None, until: Instant::now(), region: plan.region }
                 } else if Instant::now() >= next {
                     // The memory pours back faster than Tom writes: it is
@@ -768,7 +769,7 @@ fn run() -> std::io::Result<()> {
                     if stylus_tapped || Instant::now() >= until {
                         // The paper swallows its memory; today's page returns.
                         surf.paste_rect(0, 0, SCREEN_W, SCREEN_H, &s);
-                        disp.full_refresh(surf.w, surf.h);
+                        disp.update_all(surf.w, surf.h);
                         eprintln!("riddle: memory dismissed");
                         State::MemoryShown { saved: None, until, region }
                     } else {
@@ -787,7 +788,11 @@ fn run() -> std::io::Result<()> {
                     let (x, y, w, h) = region.rect();
                     disp.update(x, y, w, h, true);
                     if stage + 1 >= STAGES {
-                        disp.full_refresh(surf.w, surf.h);
+                        // Settle the faded region with a calm (non-fast)
+                        // update. A full refresh here flashes the whole panel
+                        // and, under qtfb, stalls the server for ~1s — it
+                        // reads as the app restarting after every reply.
+                        disp.update(x, y, w, h, false);
                         State::Listening { last_pen: None }
                     } else {
                         State::FadingReply { stage: stage + 1, next: Instant::now() + Duration::from_millis(80), region }
