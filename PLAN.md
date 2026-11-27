@@ -103,3 +103,4 @@ remarkable-riddle/
 - Ghostwriter зупинено, щоб не конфліктував із Riddle.
 - Автозапуск свідомо не налаштовано (рішення користувача): після перезавантаження `ssh root@10.11.99.1 /home/root/xovi/start`, потім AppLoad → The Diary.
 - Очищення історії: написати в щоденнику «Забудь усе» / «Очисти пам'ять» (модель ставить `⟦forget⟧`, Riddle стирає всі сторінки) або `ssh root@10.11.99.1 /home/root/xovi/exthome/appload/riddle/riddle --forget`.
+- Потрійне натискання кнопки живлення запускає xovi: встановлено xovi-tripletap v1.1.1 (з локальної копії репозиторію, `TRIGGER_ACTION=start`). Служба `xovi-tripletap` у `/etc/systemd/system`; після оновлення прошивки — `ssh root@10.11.99.1 /home/root/xovi-tripletap/enable.sh`; видалити — `/home/root/xovi-tripletap/uninstall.sh`.
