@@ -145,6 +145,12 @@ the field on non-thinking models — leave it unset there), and keep
 `RIDDLE_OPENAI_MAX_TOKENS` roomy — hidden reasoning tokens count against it,
 and a tight cap starves the visible reply.
 
+**Web search (OpenAI only).** `RIDDLE_OPENAI_WEB_SEARCH=on` sends the turn
+to OpenAI's `/responses` endpoint with the built-in `web_search` tool. Tom
+searches only when the writer asks about facts he cannot know (news,
+weather, people, dates), weaves the answer in character, and any citation
+links are stripped before inking. A search adds a few seconds to the reply.
+
 Verify your setup before launching the diary:
 
 ```sh

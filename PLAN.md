@@ -99,9 +99,10 @@ remarkable-riddle/
 - Код: `riddle/` (копія MaximeRivest/riddle@0d1a9fe + порт на rM2). Збірка: `riddle/build-rm2.sh` → `riddle/dist-rm2/riddle/`.
 - На планшеті: xovi 0.3.3 + xovi-extensions v19 (qt-resource-rebuilder) + AppLoad 0.6.0 (суми SHA-512 звірені з vellum; AppLoad 0.6.0 сумісний з ОС 3.28–3.29). Hashtab побудовано для 3.28.0.172.
 - xovi прив'язаний до кабелю (tethered): після перезавантаження планшет стартує стандартно; повернути xovi — `ssh root@10.11.99.1 /home/root/xovi/start`. Вимкнути — `/home/root/xovi/stock`.
-- Riddle: `/home/root/xovi/exthome/appload/riddle/`, лог `/tmp/riddle.log`; ключ береться з `~/.openai.env`, налаштування в `oracle.env` (gpt-6-luna, high, priority).
+- Riddle: `/home/root/xovi/exthome/appload/riddle/`, лог `/tmp/riddle.log`; ключ береться з `~/.openai.env`, налаштування в `oracle.env` (gpt-6.2-sol, low, priority, web search; до 2026-11-27 — gpt-6-luna high).
 - Ghostwriter зупинено, щоб не конфліктував із Riddle.
 - Автозапуск свідомо не налаштовано (рішення користувача): після перезавантаження `ssh root@10.11.99.1 /home/root/xovi/start`, потім AppLoad → The Diary.
 - Очищення історії: написати в щоденнику «Забудь усе» / «Очисти пам'ять» (модель ставить `⟦forget⟧`, Riddle стирає всі сторінки) або `ssh root@10.11.99.1 /home/root/xovi/exthome/appload/riddle/riddle --forget`.
 - Потрійне натискання кнопки живлення запускає xovi: встановлено xovi-tripletap v1.1.1 (з локальної копії репозиторію, `TRIGGER_ACTION=start`). Служба `xovi-tripletap` у `/etc/systemd/system`; після оновлення прошивки — `ssh root@10.11.99.1 /home/root/xovi-tripletap/enable.sh`; видалити — `/home/root/xovi-tripletap/uninstall.sh`.
 - Малюнки: Том додає до відповіді `<svg>` (контурні лінії); Riddle промальовує їх тим самим пером під текстом (`riddle/src/sketch.rs`, usvg без тексту). `riddle --oracle-test PNG` друкує SVG для перевірки. `RIDDLE_OPENAI_MAX_TOKENS=12000`, щоб малюнок не обрізався.
+- Пошук в інтернеті: `RIDDLE_OPENAI_WEB_SEARCH=on` переводить запит на OpenAI `/v1/responses` з вбудованим `web_search`. Том шукає лише фактичні питання (~7 с з пошуком, ~4 с без), посилання-цитати вирізаються перед малюванням. Попередній бінарник — `riddle.prev` поруч.

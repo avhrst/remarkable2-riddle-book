@@ -70,6 +70,9 @@ pub struct StreamParser {
     catalog_ids: Vec<u64>,
 }
 
+/// Appended to the persona when the oracle may search the web.
+const WEB_PROTOCOL: &str = "\n\nThe diary can glimpse the world beyond its pages: you have a web_search tool. Use it only when the writer asks about real facts you cannot know from the page or from 1943 — news, today's events, weather, places, people, prices, dates — never for ordinary conversation. Weave what you find into your short reply in character, as something the ink has revealed to you; never mention searching, the internet, websites, links or sources.";
+
 const SENTINEL: char = '\u{2042}'; // ⁂
 const SVG_OPEN: &str = "<svg";
 const SVG_CLOSE: &str = "</svg>";
@@ -443,6 +446,7 @@ pub struct HttpOracle {
     max_tokens: u32,
     reasoning: Option<String>, // "reasoning_effort" value, e.g. "low"
     service_tier: Option<String>, // "service_tier" value, e.g. "priority"
+    web_search: bool, // OpenAI Responses API with the built-in web_search tool
     remember: bool,
 }
 
@@ -472,12 +476,18 @@ impl HttpOracle {
         // OpenAI's "service_tier" ("priority" answers faster, at a higher
         // price). Sent only when set, like the reasoning effort.
         let service_tier = std::env::var("RIDDLE_OPENAI_SERVICE_TIER").ok().filter(|t| !t.is_empty());
+        // Web search needs OpenAI's /responses endpoint (chat completions on
+        // the newest models refuse tools alongside reasoning).
+        let web_search = std::env::var("RIDDLE_OPENAI_WEB_SEARCH")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+            .unwrap_or(false);
         eprintln!(
-            "riddle: http oracle base={base} model={model} max_tokens={max_tokens} reasoning={} service_tier={}",
+            "riddle: http oracle base={base} model={model} max_tokens={max_tokens} reasoning={} service_tier={} web_search={}",
             reasoning.as_deref().unwrap_or("-"),
-            service_tier.as_deref().unwrap_or("-")
+            service_tier.as_deref().unwrap_or("-"),
+            if web_search { "on" } else { "off" }
         );
-        Ok(Self { base, key, model, max_tokens, reasoning, service_tier, remember })
+        Ok(Self { base, key, model, max_tokens, reasoning, service_tier, web_search, remember })
     }
 
     pub fn ask(&self, png_path: &str, ctx: &TurnContext, tx: Sender<Result<Event, String>>) {
@@ -499,11 +509,16 @@ impl HttpOracle {
             reasoning_field.push_str(&format!("\"service_tier\":{},", json_quote(tier)));
         }
 
-        let system = if self.remember {
+        let mut system = if self.remember {
             format!("{PERSONA}{MEMORY_PROTOCOL}")
         } else {
             PERSONA.to_string()
         };
+        if self.web_search {
+            system.push_str(WEB_PROTOCOL);
+            self.ask_responses(img, system, ctx, tx);
+            return;
+        }
         // The diary's conversational memory: recent pages as prior turns.
         let mut history_msgs = String::new();
         for (t, r) in &ctx.history {
@@ -623,6 +638,177 @@ impl HttpOracle {
             emit(parser.advance(&acc, true));
             // tx drops here → the diary's receiver disconnects = reply complete.
         });
+    }
+}
+
+impl HttpOracle {
+    /// One turn through OpenAI's `/responses` endpoint with the built-in
+    /// `web_search` tool. The model decides whether to search; only the
+    /// final text streams back (`response.output_text.delta` events).
+    fn ask_responses(&self, img: String, system: String, ctx: &TurnContext, tx: Sender<Result<Event, String>>) {
+        let mut extra = String::new();
+        if let Some(r) = self.reasoning.as_deref() {
+            extra.push_str(&format!("\"reasoning\":{{\"effort\":{}}},", json_quote(r)));
+        }
+        if let Some(t) = self.service_tier.as_deref() {
+            extra.push_str(&format!("\"service_tier\":{},", json_quote(t)));
+        }
+        let mut history = String::new();
+        for (t, r) in &ctx.history {
+            history.push_str(&format!(
+                "{{\"role\":\"user\",\"content\":{}}},{{\"role\":\"assistant\",\"content\":{}}},",
+                json_quote(&format!("(an earlier page) {t}")),
+                json_quote(r),
+            ));
+        }
+        let body = format!(
+            concat!(
+                "{{\"model\":{},\"stream\":true,\"max_output_tokens\":{},{}",
+                "\"tools\":[{{\"type\":\"web_search\"}}],",
+                "\"instructions\":{},",
+                "\"input\":[{}",
+                "{{\"role\":\"user\",\"content\":[",
+                "{{\"type\":\"input_text\",\"text\":{}}},",
+                "{{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,{}\"}}",
+                "]}}]}}"
+            ),
+            json_quote(&self.model),
+            self.max_tokens,
+            extra,
+            json_quote(&system),
+            history,
+            json_quote(&turn_text(ctx)),
+            img,
+        );
+        let url = format!("{}/responses", self.base);
+        let key = self.key.clone();
+        let catalog_ids = ctx.catalog_ids.clone();
+
+        thread::spawn(move || {
+            // A search can add several silent seconds; the per-read timeout
+            // still catches a truly stalled stream.
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(std::time::Duration::from_secs(10))
+                .timeout_read(std::time::Duration::from_secs(120))
+                .build();
+            let asked = std::time::Instant::now();
+            let reader = match agent
+                .post(&url)
+                .set("Authorization", &format!("Bearer {key}"))
+                .set("Content-Type", "application/json")
+                .send_string(&body)
+            {
+                Ok(r) => r.into_reader(),
+                Err(ureq::Error::Status(code, r)) => {
+                    let detail = r.into_string().unwrap_or_default();
+                    let _ = tx.send(Err(format!("http {code}: {}", detail.trim())));
+                    return;
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(format!("request failed: {e}")));
+                    return;
+                }
+            };
+
+            let mut parser = StreamParser::new(catalog_ids);
+            let mut raw = String::new();
+            let mut first = true;
+            let mut emit = |events: Vec<Result<Event, String>>| {
+                for ev in events {
+                    if first {
+                        eprintln!("riddle: oracle first chunk +{}ms", asked.elapsed().as_millis());
+                        first = false;
+                    }
+                    let _ = tx.send(ev);
+                }
+            };
+            for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                let Some(data) = line.trim().strip_prefix("data:") else { continue };
+                let data = data.trim();
+                let kind = json_str_field(data, "type").unwrap_or_default();
+                match kind.as_str() {
+                    "response.output_text.delta" => {
+                        let Some(frag) = json_str_field(data, "delta") else { continue };
+                        raw.push_str(&frag);
+                        emit(parser.advance(&strip_links(&raw, false), false));
+                    }
+                    "response.web_search_call.searching" => {
+                        eprintln!("riddle: web search +{}ms", asked.elapsed().as_millis());
+                    }
+                    "response.failed" | "error" => {
+                        let msg = json_str_field(data, "message").unwrap_or_else(|| data.to_string());
+                        let _ = tx.send(Err(format!("oracle error: {msg}")));
+                        return;
+                    }
+                    "response.completed" | "response.incomplete" => break,
+                    _ => {}
+                }
+            }
+            emit(parser.advance(&strip_links(&raw, true), true));
+        });
+    }
+}
+
+/// Drop Markdown links (`[label](url)`, and web-search citations wrapped as
+/// `([label](url))`) so they never get inked. Mid-stream (`done` false) the
+/// text is cut before a link that may still be arriving, so the returned
+/// prefix only ever grows — the stream parser relies on that.
+fn strip_links(s: &str, done: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if rest == "(" && !done {
+            return out; // may open a wrapped citation
+        }
+        let wrapped = rest.starts_with("([");
+        if wrapped || rest.starts_with('[') {
+            let open = if wrapped { 2 } else { 1 };
+            match link_end(&rest[open..]) {
+                Some(Some(end)) => {
+                    let mut skip = open + end;
+                    if wrapped {
+                        if rest[skip..].starts_with(')') {
+                            skip += 1;
+                        } else if !done && rest.len() == skip {
+                            return out; // the wrapper's ')' may be next
+                        }
+                    }
+                    i += skip;
+                    continue;
+                }
+                None if !done => return out, // could still become a link
+                _ => {}
+            }
+        }
+        let c = rest.chars().next().unwrap();
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// After a `[`: `Some(Some(n))` if `label](url)` completes n bytes in,
+/// `Some(None)` if this is not a link, `None` if the text ends first.
+fn link_end(s: &str) -> Option<Option<usize>> {
+    let Some(close) = s.find(']') else {
+        // A long run with no ']' (or a newline) is just a bracket in prose.
+        return if s.contains('\n') || s.len() > 300 { Some(None) } else { None };
+    };
+    if s[..close].contains('\n') {
+        return Some(None);
+    }
+    let after = &s[close + 1..];
+    if after.is_empty() {
+        return None;
+    }
+    if !after.starts_with('(') {
+        return Some(None);
+    }
+    match after.find(')') {
+        Some(p) => Some(Some(close + 1 + p + 1)),
+        None if after.contains(char::is_whitespace) => Some(None),
+        None => None,
     }
 }
 
@@ -831,6 +1017,26 @@ fn base64(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strip_links_drops_citations() {
+        let s = "Сьогодні в Києві дощ ([meteo.ua](https://meteo.ua/x?utm=openai)). Чи ти змок?";
+        assert_eq!(strip_links(s, true), "Сьогодні в Києві дощ . Чи ти змок?");
+        assert_eq!(strip_links("see [a](b) now", true), "see  now");
+        assert_eq!(strip_links("a [note] here", true), "a [note] here");
+    }
+
+    #[test]
+    fn strip_links_prefix_only_grows() {
+        let full = "Дощ ([meteo.ua](https://meteo.ua/)). Так.";
+        let mut prev = String::new();
+        for (i, _) in full.char_indices().chain([(full.len(), ' ')]) {
+            let cur = strip_links(&full[..i], false);
+            assert!(cur.starts_with(&prev), "{prev:?} -> {cur:?}");
+            prev = cur;
+        }
+        assert!(strip_links(full, true).starts_with(&prev));
+    }
+
     use super::*;
 
     #[test]
