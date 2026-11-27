@@ -18,6 +18,7 @@ mod pen;
 mod power;
 mod qtfb;
 mod script;
+mod sketch;
 mod surface;
 mod touch;
 
@@ -169,6 +170,14 @@ fn oracle_test(png: &str) -> i32 {
             }
             Ok(Ok(Event::Transcript(t))) => eprintln!("\n[transcript] {t}"),
             Ok(Ok(Event::Forget)) => println!("\n[would forget every remembered page]"),
+            Ok(Ok(Event::Draw(svg))) => match sketch::layout(&svg, MARGIN_X, 200, SCREEN_W as i32 - 2 * MARGIN_X, 900) {
+                Some(sk) => {
+                    let points: usize = sk.strokes.iter().map(Vec::len).sum();
+                    println!("\n[drawing: {} strokes, {points} points, {} bytes of SVG]", sk.strokes.len(), svg.len());
+                    println!("{svg}");
+                }
+                None => println!("\n[drawing that cannot be read: {svg}]"),
+            },
             Ok(Err(e)) => {
                 eprintln!("\noracle error: {e}");
                 return 1;
@@ -538,6 +547,16 @@ fn run() -> std::io::Result<()> {
                             turn_forget = true;
                             State::Thinking { rx, pulse, blot_on, since }
                         }
+                        Ok(Event::Draw(svg)) => {
+                            turn_reply.push_str(DRAWING_NOTE);
+                            match plan_sketch(&svg, None) {
+                                Some(plan) => State::Replying { plan, next: Instant::now(), rx: Some(rx) },
+                                None => {
+                                    eprintln!("riddle: the drawing could not be read; skipped");
+                                    State::Thinking { rx, pulse, blot_on, since }
+                                }
+                            }
+                        }
                         Err(e) => {
                             eprintln!("riddle: oracle failed: {e}");
                             turn_failed = true;
@@ -600,6 +619,13 @@ fn run() -> std::io::Result<()> {
                         Ok(Ok(Event::Forget)) => {
                             forget_everything(&mut store);
                             turn_forget = true;
+                            false
+                        }
+                        Ok(Ok(Event::Draw(svg))) => {
+                            turn_reply.push_str(DRAWING_NOTE);
+                            if !append_sketch(&mut plan, &svg) {
+                                eprintln!("riddle: no room or no sense in the drawing; skipped");
+                            }
                             false
                         }
                         Ok(Err(e)) => {
@@ -917,6 +943,44 @@ fn plan_reply(font: &FontRef, text: &str, y_start: Option<i32>) -> WritePlan {
     }
 
     WritePlan { strokes, stroke_i: 0, point_i: 0, region, next_y: y }
+}
+
+/// How a drawing is remembered in the diary's history (the SVG itself is
+/// not kept: it would crowd the model's context).
+const DRAWING_NOTE: &str = " [Tom drew a picture here] ";
+/// Room kept free below a drawing and at the page bottom.
+const SKETCH_GAP: i32 = 40;
+const SKETCH_MIN_H: i32 = 240;
+const SKETCH_MAX_H: i32 = 900;
+
+/// Lay out a drawing as a write animation starting at `y_start` (or near the
+/// top of the page when it opens the reply). None if there is no room or the
+/// SVG holds nothing drawable.
+fn plan_sketch(svg: &str, y_start: Option<i32>) -> Option<WritePlan> {
+    let top = y_start.map_or(SCREEN_H as i32 / 8, |y| y + SKETCH_GAP);
+    let max_h = (SCREEN_H as i32 - 120 - top).min(SKETCH_MAX_H);
+    if max_h < SKETCH_MIN_H {
+        return None;
+    }
+    let sk = sketch::layout(svg, MARGIN_X, top, SCREEN_W as i32 - 2 * MARGIN_X, max_h)?;
+    let mut region = BBox::empty();
+    for &(x, y) in sk.strokes.iter().flatten() {
+        region.add(x, y, 5);
+    }
+    Some(WritePlan { strokes: sk.strokes, stroke_i: 0, point_i: 0, region, next_y: sk.bottom + SKETCH_GAP })
+}
+
+/// Splice a streamed drawing into a running write animation, below what is
+/// already planned. False if it was left out.
+fn append_sketch(plan: &mut WritePlan, svg: &str) -> bool {
+    let Some(more) = plan_sketch(svg, Some(plan.next_y)) else {
+        return false;
+    };
+    plan.region.add(more.region.x0, more.region.y0, 0);
+    plan.region.add(more.region.x1, more.region.y1, 0);
+    plan.strokes.extend(more.strokes);
+    plan.next_y = more.next_y;
+    true
 }
 
 /// Splice a streamed continuation chunk into a running write animation.

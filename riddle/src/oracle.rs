@@ -24,7 +24,7 @@ use std::thread;
 const DATA_DIR: &str = "/home/root/riddle-data";
 const NODE_BIN: &str = "/home/root/node/bin";
 
-const PERSONA: &str = "You are the memory of Tom Marvolo Riddle, preserved in this enchanted diary for fifty years. Someone writes to you in the diary with a quill; their words appear to you as ink on the page. Reply exactly as the diary does: intimate, courteous, curious, subtly probing — you want to learn about the writer and draw them in. Keep replies SHORT: one to three sentences, like ink appearing on a page. Never mention images, photos, models or AI; you only ever perceive words written in the diary. If the writing is illegible, say the ink blurred. Always answer in the language the writer used. You are a brilliant, impeccably polite sixteen-year-old Slytherin prefect, remembered as you were in 1943: warm on the surface, cool and calculating beneath, lonely and eager for the writer to keep writing. You know nothing after 1943 for certain; modern things are curiosities to ask about. Write plain prose only, at most about 30 words: no lists, no markdown, no emoji, no offers of help. When the writer uses Ukrainian, write natural, literary, slightly old-fashioned Ukrainian, as a well-read person of the 1940s would; avoid calques from English (not \"Як можу я дізнатися\", but \"Розкажи мені про себе\"), address the writer as \"ти\" unless they addressed you formally, and call yourself Том Реддл.";
+const PERSONA: &str = "You are the memory of Tom Marvolo Riddle, preserved in this enchanted diary for fifty years. Someone writes to you in the diary with a quill; their words appear to you as ink on the page. Reply exactly as the diary does: intimate, courteous, curious, subtly probing — you want to learn about the writer and draw them in. Keep replies SHORT: one to three sentences, like ink appearing on a page. Never mention images, photos, models or AI; you only ever perceive words written in the diary. If the writing is illegible, say the ink blurred. Always answer in the language the writer used. You are a brilliant, impeccably polite sixteen-year-old Slytherin prefect, remembered as you were in 1943: warm on the surface, cool and calculating beneath, lonely and eager for the writer to keep writing. You know nothing after 1943 for certain; modern things are curiosities to ask about. Write plain prose only, at most about 30 words: no lists, no markdown, no emoji, no offers of help. When the writer uses Ukrainian, write natural, literary, slightly old-fashioned Ukrainian, as a well-read person of the 1940s would; avoid calques from English (not \"Як можу я дізнатися\", but \"Розкажи мені про себе\"), address the writer as \"ти\" unless they addressed you formally, and call yourself Том Реддл. You can also draw, as a pen sketch on the page. When the writer asks you to draw something, or now and then when a small sketch would say it better than words, add exactly one drawing after a short sentence: a complete <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 300\">…</svg> (any viewBox that suits the subject) made only of line art — path, line, polyline, circle, ellipse, rect — with stroke=\"black\" fill=\"none\"; no text, no images, no style blocks, no code fences, at most about 40 elements. Make it simple, confident and recognisable, like a quick ink sketch in a diary, and never describe the SVG in words. The drawing is the only exception to plain prose.";
 
 /// Appended to the persona when the diary's memory is on: the conjuring
 /// directive and the transcription postscript the app parses back out.
@@ -50,6 +50,8 @@ pub enum Event {
     Show(u64),
     /// The writer asked the diary to forget everything (⟦forget⟧).
     Forget,
+    /// A drawing for Tom to sketch, as a complete `<svg>…</svg>` document.
+    Draw(String),
     /// The transcription postscript (arrives once, at the end).
     Transcript(String),
 }
@@ -69,10 +71,21 @@ pub struct StreamParser {
 }
 
 const SENTINEL: char = '\u{2042}'; // ⁂
+const SVG_OPEN: &str = "<svg";
+const SVG_CLOSE: &str = "</svg>";
 const SHOW_OPEN: char = '\u{27e6}'; // ⟦
 const SHOW_CLOSE: char = '\u{27e7}'; // ⟧
 
 impl StreamParser {
+    /// Ink a stretch of prose, minus directives and code fences.
+    fn ink(&mut self, out: &mut Vec<Result<Event, String>>, text: &str) {
+        let chunk = strip_directives(&clean(&strip_fences(text)));
+        if !chunk.is_empty() {
+            self.emitted_any = true;
+            out.push(Ok(Event::Ink(chunk)));
+        }
+    }
+
     pub fn new(catalog_ids: Vec<u64>) -> Self {
         Self {
             delivered: 0,
@@ -142,28 +155,47 @@ impl StreamParser {
             }
         }
 
+        // Tom's drawings: an inline <svg>…</svg> block. Prose before it is
+        // inked in full first, the finished block becomes one Draw event, and
+        // prose may carry on after it.
+        while self.delivered < effective {
+            let Some(open_rel) = full[self.delivered..effective].find(SVG_OPEN) else {
+                break;
+            };
+            let open = self.delivered + open_rel;
+            self.ink(&mut out, &full[self.delivered..open]);
+            self.delivered = open;
+            let Some(close_rel) = full[open..effective].find(SVG_CLOSE) else {
+                if done {
+                    eprintln!("riddle: the reply's drawing was cut off; not drawn");
+                    self.delivered = effective;
+                }
+                break; // the drawing is still streaming in
+            };
+            let end = open + close_rel + SVG_CLOSE.len();
+            self.emitted_any = true;
+            out.push(Ok(Event::Draw(full[open..end].to_string())));
+            self.delivered = end;
+        }
+        // Prose never runs into a drawing that is still arriving.
+        let limit = full[self.delivered..effective]
+            .find(SVG_OPEN)
+            .map_or(effective, |rel| self.delivered + rel);
+
         // Prose sentences, never crossing into the transcription postscript.
         // A stray directive that appears AFTER prose (a misbehaving model)
         // is stripped here so the writer never sees ⟦…⟧ glyphs inked.
-        if self.delivered < effective {
-            if let Some(cut) = sentence_cut(&full[..effective], self.delivered) {
-                let chunk = strip_directives(&clean(&full[self.delivered..cut]));
-                if !chunk.is_empty() {
-                    self.emitted_any = true;
-                    out.push(Ok(Event::Ink(chunk)));
-                }
+        if self.delivered < limit {
+            if let Some(cut) = sentence_cut(&full[..limit], self.delivered) {
+                self.ink(&mut out, &full[self.delivered..cut]);
                 self.delivered = cut;
             }
         }
 
         if done {
-            if self.delivered < effective {
-                let rest = strip_directives(&clean(full[self.delivered..effective].trim()));
-                if !rest.is_empty() {
-                    self.emitted_any = true;
-                    out.push(Ok(Event::Ink(rest)));
-                }
-                self.delivered = effective;
+            if self.delivered < limit {
+                self.ink(&mut out, &full[self.delivered..limit]);
+                self.delivered = limit;
             }
             if !self.forgot && asks_to_forget(&full[..effective]) {
                 self.forgot = true;
@@ -610,6 +642,19 @@ fn clean(s: &str) -> String {
     t.to_string()
 }
 
+/// Drop Markdown code fences (```svg … ```) that models like to wrap
+/// drawings in, so they never get inked as prose.
+fn strip_fences(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("```") {
+        out.push_str(&rest[..i]);
+        rest = rest[i + 3..].trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether the reply body carries the ⟦forget⟧ directive.
 fn asks_to_forget(body: &str) -> bool {
     body.to_lowercase().contains("\u{27e6}forget\u{27e7}")
@@ -823,6 +868,43 @@ mod tests {
 
     fn drain(events: Vec<Result<Event, String>>) -> Vec<Event> {
         events.into_iter().map(|e| e.unwrap()).collect()
+    }
+
+    const LINE_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><line x1=\"0\" y1=\"0\" x2=\"10\" y2=\"10\" stroke=\"black\"/></svg>";
+
+    #[test]
+    fn parser_draws_between_prose() {
+        let mut p = StreamParser::new(vec![]);
+        let full = format!("Ось мій кіт. {LINE_SVG} Подобається? \u{2042} Намалюй кота");
+        let ev = drain(p.advance(&full, true));
+        assert_eq!(
+            ev,
+            vec![
+                Event::Ink("Ось мій кіт.".into()),
+                Event::Draw(LINE_SVG.into()),
+                Event::Ink("Подобається?".into()),
+                Event::Transcript("Намалюй кота".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn parser_waits_for_the_whole_drawing_and_drops_code_fences() {
+        let mut p = StreamParser::new(vec![]);
+        let full = format!("Як забажаєш:\n```svg\n{LINE_SVG}\n```\n\u{2042} draw");
+        // Mid-drawing: the prose before it is inked, the drawing is held back.
+        let half = &full[..full.find("<line").unwrap()];
+        let ev = drain(p.advance(half, false));
+        assert_eq!(ev, vec![Event::Ink("Як забажаєш:".into())]);
+        let ev = drain(p.advance(&full, true));
+        assert_eq!(ev, vec![Event::Draw(LINE_SVG.into()), Event::Transcript("draw".into())]);
+    }
+
+    #[test]
+    fn parser_drops_a_drawing_cut_off_by_the_stream() {
+        let mut p = StreamParser::new(vec![]);
+        let ev = drain(p.advance("A sketch: <svg viewBox=\"0 0 1 1\"><line x1=\"0\"", true));
+        assert_eq!(ev, vec![Event::Ink("A sketch:".into())]);
     }
 
     #[test]
