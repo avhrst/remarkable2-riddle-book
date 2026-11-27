@@ -94,3 +94,10 @@ remarkable-riddle/
 - Не надсилати ключ через busybox `wget` на планшеті: він не перевіряє TLS-сертифікат.
 - Змінено на `gpt-6-luna`, effort `high` (спершу був `medium`), `service_tier=priority` (`DIARY_TIER`): відповідь моделі ~5 с проти ~9 с без priority і 30–40 с у gpt-6.2-sol xhigh.
 - 2026-11-27: етап 1 працює від початку до кінця (luna-6 high priority): модель ~4 с, малювання ~32 с; відповідь доречна, тонким пером, одразу під текстом. Порада: ховати панель інструментів (⊙), бо випадковий дотик відкриває галерею, і на знімок потрапляє вона.
+
+## Етап 2 — порт Riddle (2026-11-27)
+- Код: `riddle/` (копія MaximeRivest/riddle@0d1a9fe + порт на rM2). Збірка: `riddle/build-rm2.sh` → `riddle/dist-rm2/riddle/`.
+- На планшеті: xovi 0.3.3 + xovi-extensions v19 (qt-resource-rebuilder) + AppLoad 0.6.0 (суми SHA-512 звірені з vellum; AppLoad 0.6.0 сумісний з ОС 3.28–3.29). Hashtab побудовано для 3.28.0.172.
+- xovi прив'язаний до кабелю (tethered): після перезавантаження планшет стартує стандартно; повернути xovi — `ssh root@10.11.99.1 /home/root/xovi/start`. Вимкнути — `/home/root/xovi/stock`.
+- Riddle: `/home/root/xovi/exthome/appload/riddle/`, лог `/tmp/riddle.log`; ключ береться з `~/.openai.env`, налаштування в `oracle.env` (gpt-6-luna, high, priority).
+- Ghostwriter зупинено, щоб не конфліктував із Riddle.
